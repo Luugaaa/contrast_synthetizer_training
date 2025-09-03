@@ -12,9 +12,9 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 
 from model import MRI_Synthesis_Net
 from dataset import PreprocessedMriDataset
-from loss_func import (DiceEdgeLoss, DifferentiableWassersteinLoss, RangeLoss, TotalVariationLoss)
+from loss_func import (DiceEdgeLoss, RangeLoss, TotalVariationLoss)
 from histogram_helpers import DifferentiableHistogram, plot_histograms_to_image, get_histogram_data
-from utils import get_gaussian_kernel, generate_unified_targets, create_range_translation_guidance_map
+from utils import get_gaussian_kernel, create_range_translation_guidance_map, generate_permutations
 
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "0" 
@@ -32,7 +32,6 @@ def main():
     HISTOGRAM_CHUNKS = 8
     
     LAMBDA_EDGE_OUTPUT = 40.0
-    LAMBDA_HISTOGRAM = 6.0
     LAMBDA_RANGE = 10000.0
     LAMBDA_TV = 6.0
     LAMBDA_GUIDANCE = 60.0
@@ -104,7 +103,6 @@ def main():
     optimizer = torch.optim.Adam(generator.parameters(), lr=LEARNING_RATE, betas=(0.5, 0.999))
 
     edge_loss_fn = DiceEdgeLoss(device=device)
-    histogram_loss_fn = DifferentiableWassersteinLoss().to(device)
     
     range_loss_fn = RangeLoss().to(device)
     tv_loss_fn = TotalVariationLoss().to(device)
@@ -129,47 +127,32 @@ def main():
             HISTOGRAM_CHUNKS = random.choice(possible_nb_chunks)
             DARK_PIXEL_THRESHOLD = max((random.random() ** 2 - 0.25), 0)
             input_images = input_images.to(device)
-
-
-            target_hist_scale_0, target_means, perms = generate_unified_targets(
-                input_images,
-                num_bins=NUMBER_OF_BINS,
-                num_chunks=HISTOGRAM_CHUNKS,
-                dark_threshold=DARK_PIXEL_THRESHOLD,
-                hist_module=differentiable_hist
-            )
             
+            perms = generate_permutations(BATCH_SIZE, HISTOGRAM_CHUNKS, device)
             input_guidance_map = create_range_translation_guidance_map(
                 input_images, 
                 perms, 
                 num_chunks=HISTOGRAM_CHUNKS, 
                 dark_threshold=DARK_PIXEL_THRESHOLD
             )
+            target_hist = differentiable_hist(input_guidance_map * 0.5 + 0.5)
             
             
-            generated_output, residual = generator(input_images, target_hist_scale_0, input_guidance_map)  
-
-            gen_hist = differentiable_hist(generated_output * 0.5 + 0.5)
+            generated_output, residual = generator(input_images, input_guidance_map)  
+            
             
             L_edge_preservation_output, edges_generated, edges_input, l1_edge_loss, dice_edge_loss = edge_loss_fn(generated_output, input_images)
             L_edge_preservation_output += edge_loss_fn(residual, input_images)[0]
-
             L_range = range_loss_fn(residual)
-
-            L_histogram, L_histogram_full, L_histogram_bright, L_hist_l1_full, L_hist_l1_bright = histogram_loss_fn(gen_hist, target_hist_scale_0, NUMBER_OF_BINS, DARK_PIXEL_THRESHOLD)
-
-            
             L_tv = tv_loss_fn(residual)
             
             blurred_gen_guidance_map = blur_conv(generated_output)
             blurred_input_guidance_map = blur_conv(input_guidance_map)
-
             L_guidance = l1_loss_fn(blurred_gen_guidance_map, blurred_input_guidance_map)
 
             
             used_losses = {
                         "L_edge_preservation_output": [L_edge_preservation_output, LAMBDA_EDGE_OUTPUT],
-                        "L_histogram": [L_histogram, LAMBDA_HISTOGRAM],
                         "L_range": [L_range, LAMBDA_RANGE],
                         "L_tv": [L_tv, LAMBDA_TV],
                         "L_guidance": [L_guidance, LAMBDA_GUIDANCE],
@@ -198,12 +181,6 @@ def main():
                         "miscellaneous/epoch": epoch,
                         "main_losses/total_loss": total_loss.item(),
                         "main_losses/L_edge_preservation_output" : L_edge_preservation_output.item(),
-                        "metric_losses/L_histogram" : L_histogram.item(),
-                        "histogram_losses/L_histogram" : L_histogram.item(),
-                        "histogram_losses/L_histogram_full" : L_histogram_full.item(),
-                        "histogram_losses/L_histogram_bright" : L_histogram_bright.item(),
-                        "histogram_losses/L_hist_l1_full": L_hist_l1_full.item(),
-                        "histogram_losses/L_hist_l1_bright": L_hist_l1_bright.item(),
                         "edge_losses/L_egde_l1": l1_edge_loss.item(),
                         "edge_losses/L_egde_dice": dice_edge_loss.item(),
                         **weighted_losses_log,
@@ -216,7 +193,7 @@ def main():
                         histogram_images = []
                         for i in range(NB_IMAGE_LOGGED):
                             input_hist_data = get_histogram_data(input_images[i], num_bins=NUMBER_OF_BINS)
-                            target_hist_data = target_hist_scale_0[i]
+                            target_hist_data = target_hist[i]
                             gen_hist_data = get_histogram_data(generated_output[i], num_bins=NUMBER_OF_BINS)
                             
                             hist_plot_img = plot_histograms_to_image(

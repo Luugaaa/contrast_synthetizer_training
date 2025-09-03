@@ -72,7 +72,7 @@ class MRI_Synthesis_Net(nn.Module):
     A residual-based network for MRI contrast synthesis that uses the guidance map
     both as a spatial input channel and as a source for style modulation.
     """
-    def __init__(self, scale_factor=1, num_hist_bins=256):
+    def __init__(self, scale_factor=1):
         super(MRI_Synthesis_Net, self).__init__()
         self.scale_factor = scale_factor
         if self.scale_factor > 1:
@@ -87,15 +87,9 @@ class MRI_Synthesis_Net(nn.Module):
             num_features=self.number_f,
             output_size=intermediate_feature_size
         )
-        
-        self.histogram_processor = nn.Sequential(
-            nn.Linear(num_hist_bins, intermediate_feature_size),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Linear(intermediate_feature_size, intermediate_feature_size)
-        )
 
         style_output_size = 3 * (2 * self.number_f) # 3 AdaIN layers * (scale + bias) * channels
-        self.fusion_head = nn.Linear(intermediate_feature_size * 2, style_output_size)
+        self.fusion_head = nn.Linear(intermediate_feature_size, style_output_size)
 
         # --- AdaIN Layers ---
         self.adain1 = AdaIN()
@@ -135,11 +129,9 @@ class MRI_Synthesis_Net(nn.Module):
         x_original = x
 
         # --- Style Path ---
-        hist_features = self.histogram_processor(target_hist)
         guidance_features = self.guidance_encoder(guidance_map)
         
-        combined_features = torch.cat([hist_features, guidance_features], dim=1)
-        style_features = self.fusion_head(combined_features)
+        style_features = self.fusion_head(guidance_features)
 
         style1, style2, style3 = style_features.split(2 * self.number_f, dim=1)
         

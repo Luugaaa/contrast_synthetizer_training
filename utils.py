@@ -2,6 +2,13 @@ import torch
 import math
 
 
+def generate_permutations(batch_size, num_chunks, device):
+    """
+    Generates a random permutation tensor for shuffling histogram chunks.
+    """
+    return torch.rand(batch_size, num_chunks, device=device).argsort(dim=1)
+
+
 def get_gaussian_kernel(kernel_size=5, sigma=1.0, channels=1):
     """Creates a 2D Gaussian kernel."""
     x_cord = torch.arange(kernel_size)
